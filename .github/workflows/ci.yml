@@ -74,4 +74,4 @@ jobs:
       - name: Verify installed package
         run: |
           python -c "import pathlib, nus_client; assert pathlib.Path(nus_client.__file__).with_name('py.typed').is_file(); print(nus_client.__version__)"
-          nus-client --version
+          nus-client-plus --version
