@@ -96,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     conn = NUSConnection(peripheral)
     try:
         conn.open()
+    except KeyboardInterrupt:
+        sys.stderr.write("\ninterrupted\n")
+        return 130
     except Exception as e:
         sys.stderr.write(f"failed to connect: {e}\n")
         return 1

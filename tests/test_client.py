@@ -23,6 +23,7 @@ from nus_client.client import (
 from tests.fakes import (
     FakeAdapter,
     FakeBleError,
+    FakeCharacteristic,
     FakeLegacyCharacteristic,
     FakePeripheral,
     FakeService,
@@ -261,6 +262,24 @@ def test_open_rejects_peripheral_without_nus(no_sleep: None) -> None:
     assert peripheral.notify_calls == []
 
 
+def test_open_rejects_nus_without_rx_characteristic(no_sleep: None) -> None:
+    conn, peripheral = make_conn(services=make_nus_services(include_rx=False))
+    with pytest.raises(RuntimeError, match="missing the RX"):
+        conn.open()
+    assert peripheral.disconnect_calls == 1
+    assert peripheral.connected is False
+    assert peripheral.notify_calls == []
+
+
+def test_open_rejects_nus_without_tx_characteristic(no_sleep: None) -> None:
+    conn, peripheral = make_conn(services=make_nus_services(include_tx=False))
+    with pytest.raises(RuntimeError, match="missing the TX"):
+        conn.open()
+    assert peripheral.disconnect_calls == 1
+    assert peripheral.connected is False
+    assert peripheral.notify_calls == []
+
+
 def test_open_cleans_up_when_services_discovery_fails(no_sleep: None) -> None:
     conn, peripheral = make_conn()
     peripheral.fail_services = FakeBleError("discovery failed")
@@ -288,6 +307,7 @@ def test_open_connect_failure_propagates(no_sleep: None) -> None:
     assert peripheral.connect_calls == 1
     assert peripheral.notify_calls == []
     assert peripheral.connected is False
+    assert peripheral.disconnect_calls == 1
 
 
 def test_open_is_idempotent(no_sleep: None) -> None:
@@ -312,9 +332,19 @@ def test_open_reconnects_after_link_loss(no_sleep: None) -> None:
     assert peripheral.unsubscribe_calls == [(NUS_SVC_UUID, NUS_TX_UUID)]
 
 
+def test_open_preserves_buffered_data_across_reconnect(no_sleep: None) -> None:
+    conn, peripheral = make_conn()
+    conn.open()
+    assert peripheral.emit(b"before reconnect")
+    peripheral.connected = False
+    conn.open()
+    assert conn.read(timeout=0) == b"before reconnect"
+
+
 def test_open_uses_legacy_capability_strings(no_sleep: None) -> None:
     legacy_rx = FakeLegacyCharacteristic(NUS_RX_UUID, ["write", "write_without_response"])
-    services = [FakeService(NUS_SVC_UUID, [legacy_rx])]
+    tx = FakeCharacteristic(NUS_TX_UUID, ["notify"], can_write_command=False)
+    services = [FakeService(NUS_SVC_UUID, [tx, legacy_rx])]
     conn, _ = make_conn(services=services)
     conn.open()
     assert conn.use_write_command is True
@@ -325,6 +355,12 @@ def test_open_uses_write_request_when_command_is_not_supported(no_sleep: None) -
     conn, _ = make_conn(rx_capabilities=("write",), rx_can_write_command=False)
     conn.open()
     assert conn.use_write_command is False
+
+
+def test_detect_write_command_is_false_without_nus_or_rx() -> None:
+    assert detect_write_command(FakePeripheral(services=[])) is False
+    without_rx = make_nus_services(include_rx=False)
+    assert detect_write_command(FakePeripheral(services=without_rx)) is False
 
 
 def test_open_rejects_bad_payload_type(no_sleep: None) -> None:
@@ -440,6 +476,41 @@ def test_write_guards_against_zero_chunk_size(no_sleep: None) -> None:
         ("command", b"A" * 20),
         ("command", b"A" * 5),
     ]
+
+
+def test_concurrent_writes_keep_each_call_contiguous(
+    no_sleep: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn, _ = make_conn()
+    conn.open()
+    conn.chunk_size = 4
+    written: list[bytes] = []
+
+    def fake_send(peripheral: FakePeripheral, chunk: bytes, use_command: bool) -> None:
+        written.append(bytes(chunk))
+        time.sleep(0.002)
+
+    monkeypatch.setattr(client, "send_rx", fake_send)
+    payloads = [b"A" * 20, b"B" * 20]
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def worker(payload: bytes) -> None:
+        try:
+            barrier.wait()
+            conn.write(payload)
+        except BaseException as exc:  # noqa: BLE001 - surface worker failures
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(payload,)) for payload in payloads]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2.0)
+    assert not errors
+    assert all(not thread.is_alive() for thread in threads)
+    combined = b"".join(written)
+    assert combined in (payloads[0] + payloads[1], payloads[1] + payloads[0])
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +677,19 @@ def test_close_tolerates_platform_errors(no_sleep: None) -> None:
     peripheral.fail_unsubscribe = FakeBleError("already unsubscribed")
     peripheral.fail_disconnect = FakeBleError("already disconnected")
     conn.close()
+
+
+def test_close_does_not_sleep_when_link_is_already_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn, peripheral = make_conn()
+    conn.open()
+    peripheral.connected = False
+    sleeps: list[float] = []
+    monkeypatch.setattr(client.time, "sleep", sleeps.append)
+    conn.close()
+    assert peripheral.disconnect_calls == 1
+    assert sleeps == []
 
 
 def test_context_manager_closes_on_exception(no_sleep: None) -> None:

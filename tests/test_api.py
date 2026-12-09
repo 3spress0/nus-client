@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 import time
 import typing
@@ -147,10 +146,6 @@ def test_read_timeout_does_not_block_another_connection(no_sleep: None) -> None:
         active.close()
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 10),
-    reason="get_type_hints cannot evaluate PEP 604 unions on Python 3.9",
-)
 def test_documented_return_annotations() -> None:
     assert typing.get_type_hints(NUSConnection.read)["return"] is bytes
     assert typing.get_type_hints(NUSConnection.drain_tx)["return"] is bytes

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import queue
 import sys
+import threading
 import time
 from types import TracebackType
 
@@ -173,36 +174,61 @@ def _advertised_has_nus(peripheral: simplepyble.Peripheral) -> bool:
         return False
 
 
+def _find_nus_service(peripheral: simplepyble.Peripheral) -> simplepyble.Service | None:
+    """Return the first NUS service exposed by *peripheral*, if any."""
+    for service in peripheral.services():
+        if (service.uuid() or "").lower() == NUS_SVC_UUID.lower():
+            return service
+    return None
+
+
+def _find_nus_characteristics(
+    service: simplepyble.Service,
+) -> tuple[simplepyble.Characteristic | None, simplepyble.Characteristic | None]:
+    """Return the (RX, TX) characteristics of *service*.
+
+    Missing characteristics are returned as ``None`` so callers can report a
+    precise error instead of failing later with a generic platform exception.
+    """
+    rx: simplepyble.Characteristic | None = None
+    tx: simplepyble.Characteristic | None = None
+    for characteristic in service.characteristics():
+        uuid = (characteristic.uuid() or "").lower()
+        if uuid == NUS_RX_UUID.lower():
+            rx = characteristic
+        elif uuid == NUS_TX_UUID.lower():
+            tx = characteristic
+    return rx, tx
+
+
+def _can_write_command(characteristic: simplepyble.Characteristic) -> bool:
+    """Check whether *characteristic* supports write-without-response."""
+    can_write_command = getattr(characteristic, "can_write_command", None)
+    if callable(can_write_command):
+        try:
+            return bool(can_write_command())
+        except Exception:  # noqa: BLE001 - fall back to capability strings
+            pass
+    capabilities = {str(capability).lower() for capability in (characteristic.capabilities() or ())}
+    return "write_without_response" in capabilities or "write_command" in capabilities
+
+
 def has_nus(peripheral: simplepyble.Peripheral) -> bool:
     """Check whether the peripheral exposes the NUS service.
 
     Before a connection, SimplePyBLE reports the advertised service UUIDs;
     after a connection it reports the discovered GATT table.
     """
-    return any(
-        (service.uuid() or "").lower() == NUS_SVC_UUID.lower() for service in peripheral.services()
-    )
+    return _find_nus_service(peripheral) is not None
 
 
 def detect_write_command(peripheral: simplepyble.Peripheral) -> bool:
     """Check if RX supports write-without-response (must be connected)."""
-    for service in peripheral.services():
-        if (service.uuid() or "").lower() != NUS_SVC_UUID.lower():
-            continue
-        for characteristic in service.characteristics():
-            if (characteristic.uuid() or "").lower() != NUS_RX_UUID.lower():
-                continue
-            can_write_command = getattr(characteristic, "can_write_command", None)
-            if callable(can_write_command):
-                try:
-                    return bool(can_write_command())
-                except Exception:  # noqa: BLE001 - fall back to capability strings
-                    pass
-            capabilities = {
-                str(capability).lower() for capability in (characteristic.capabilities() or ())
-            }
-            return "write_without_response" in capabilities or "write_command" in capabilities
-    return False
+    service = _find_nus_service(peripheral)
+    if service is None:
+        return False
+    rx, _ = _find_nus_characteristics(service)
+    return rx is not None and _can_write_command(rx)
 
 
 def send_rx(peripheral: simplepyble.Peripheral, data: bytes, use_write_command: bool) -> None:
@@ -275,6 +301,7 @@ class NUSConnection:
         self.use_write_command = False
         self.chunk_size = NUS_MTU_FALLBACK
         self._opened = False
+        self._write_lock = threading.Lock()
 
     def __enter__(self) -> NUSConnection:
         self.open()
@@ -293,22 +320,29 @@ class NUSConnection:
 
         Calling :meth:`open` on an already open connection is a no-op.  If the
         link was lost, the connection is re-established and the subscription is
-        renewed.  Any error during setup disconnects the peripheral before it
-        is propagated, so a failed open does not leave a half-open link.
+        renewed.  Any error during setup, including a failed connect, disconnects
+        the peripheral before it is propagated, so a failed open does not leave
+        a half-open link.  Buffered RX data is deliberately preserved; call
+        :meth:`drain_tx` first if it should be discarded before reconnecting.
         """
         if self._opened and self._safe_is_connected():
             return
 
         was_opened = self._opened
         self._opened = False
-        self._discard_tx()
         self.use_write_command = False
         self.chunk_size = NUS_MTU_FALLBACK
 
-        self.peripheral.connect()
         try:
-            if not has_nus(self.peripheral):
+            self.peripheral.connect()
+            service = _find_nus_service(self.peripheral)
+            if service is None:
                 raise RuntimeError("peripheral does not expose NUS")
+            rx, tx = _find_nus_characteristics(service)
+            if rx is None:
+                raise RuntimeError("NUS service is missing the RX characteristic")
+            if tx is None:
+                raise RuntimeError("NUS service is missing the TX characteristic")
 
             self.chunk_size = _normalize_payload_size(self._read_mtu())
 
@@ -320,7 +354,7 @@ class NUSConnection:
                 raise RuntimeError(f"failed to subscribe to NUS TX notifications: {exc}") from exc
 
             try:
-                self.use_write_command = detect_write_command(self.peripheral)
+                self.use_write_command = _can_write_command(rx)
             except Exception:  # noqa: BLE001 - fall back to write-with-response
                 self.use_write_command = False
         except BaseException:
@@ -359,13 +393,6 @@ class NUSConnection:
         with contextlib.suppress(Exception):
             unsubscribe(NUS_SVC_UUID, NUS_TX_UUID)
 
-    def _discard_tx(self) -> None:
-        while True:
-            try:
-                self.tx_queue.get_nowait()
-            except queue.Empty:
-                return
-
     def _safe_is_connected(self) -> bool:
         try:
             return bool(self.peripheral.is_connected())
@@ -378,11 +405,17 @@ class NUSConnection:
         The payload is split at the negotiated ATT payload size; every byte is
         sent exactly once and in order.  ``str`` is encoded as UTF-8.  Raises
         :class:`ConnectionError` when no connection is available, including
-        when the link drops during the write.
+        when the link drops during the write.  Concurrent calls on one
+        connection are serialized, so each call's chunks stay contiguous; the
+        order between threads is not defined.
         """
         payload = _normalize_payload(data)
         if not payload:
             return
+        with self._write_lock:
+            self._write_payload(payload)
+
+    def _write_payload(self, payload: bytes) -> None:
         if not self._safe_is_connected():
             raise ConnectionError("not connected")
 
@@ -479,9 +512,10 @@ class NUSConnection:
         if not was_opened and not self._safe_is_connected():
             return
         self._unsubscribe_tx()
+        was_connected = self._safe_is_connected()
         with contextlib.suppress(Exception):
             self.peripheral.disconnect()
-        if was_opened and CLOSE_DELAY_S > 0:
+        if was_opened and was_connected and CLOSE_DELAY_S > 0:
             time.sleep(CLOSE_DELAY_S)
 
     def __repr__(self) -> str:
