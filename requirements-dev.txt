@@ -1,4 +1,4 @@
-simplepyble>=0.6
+simplepyble>=0.9
 pytest>=7
 ruff>=0.4
-mypy>=1.10
+mypy>=1.10,<2

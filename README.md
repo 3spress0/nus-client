@@ -1,8 +1,11 @@
 # nus-client
 
-BLE Nordic UART Service (NUS) client for interactive terminals and PTY bridging.
+BLE Nordic UART Service (NUS) client: a small synchronous Python API, an
+interactive terminal, and a POSIX PTY bridge.
 
-Connect to any BLE peripheral that exposes the standard Nordic UART Service and interact with it from your terminal — or expose the connection as a pseudo-terminal (PTY) device so third-party tools (minicom, screen, picocom, or any serial library) can talk to it like a local serial port.
+Connect to any BLE peripheral that exposes the standard Nordic UART Service and
+talk to it from Python, from your terminal, or through a pseudo-terminal (PTY)
+that third-party serial tools can open like a local serial port.
 
 ## Installation
 
@@ -13,12 +16,69 @@ pip install nus-client
 ### From source
 
 ```bash
-git clone https://github.com/will-tm/nus-client.git
+git clone https://github.com/3spress0/nus-client.git
 cd nus-client
 pip install -e ".[dev]"
 ```
 
-## Quick start
+## Python API
+
+`nus_client` exposes a synchronous connection API. Scanning, connecting, and
+reading/writing are blocking calls in the calling thread; BLE notifications are
+queued by the underlying stack.
+
+```python
+from nus_client import connect
+
+# Exactly one selector: name=, addr=, or prefix=.
+with connect(name="My Device", timeout=12.0) as conn:
+    conn.write(b"hello")
+    reply = conn.read(timeout=5.0)
+    print(reply)
+```
+
+`connect()` scans until the peripheral appears (or the timeout expires), opens
+the link, verifies that the NUS service is present, and subscribes to TX
+notifications. It returns an open `NUSConnection`; on failure no connection is
+left open.
+
+### NUSConnection
+
+| Method | Behaviour |
+|--------|-----------|
+| `open()` | Connect, verify NUS, subscribe to TX, and select the write mode and payload size. Idempotent while connected; reconnects if the link was lost. |
+| `write(data)` | Send `bytes`, `bytearray`, `memoryview`, or `str` (UTF-8). Data is split at the reported ATT payload size and sent in order. Raises `ConnectionError` when disconnected or if the link drops mid-write. |
+| `read(timeout=None)` | Return buffered RX bytes. With `timeout=None` it waits until data arrives or the link is lost; with a timeout it returns `b""` when the timeout expires. Notifications are coalesced into a byte stream. |
+| `drain_tx()` | Return buffered RX bytes without blocking. |
+| `is_connected()` | Return whether the underlying BLE link is up. |
+| `close()` | Unsubscribe, disconnect, and release resources. Safe to call repeatedly; data already received remains readable. |
+
+The class is also a context manager: `with NUSConnection(peripheral) as conn:`
+opens on entry and closes on exit, including when an exception is raised.
+
+```python
+from nus_client import NUSConnection, get_adapter, pick_peripheral
+
+adapter = get_adapter()
+peripheral = pick_peripheral(adapter, prefix="Sensor", timeout=10.0)
+conn = NUSConnection(peripheral)
+conn.open()
+try:
+    conn.write("ping\n")
+    while conn.is_connected():
+        data = conn.read(timeout=1.0)
+        if data:
+            print(data)
+finally:
+    conn.close()
+```
+
+Separate `NUSConnection` objects are independent. They can be used from
+separate threads, but a single connection should not be used from multiple
+threads at once (its queue is thread-safe; ordering of concurrent writes is
+not defined).
+
+## CLI quick start
 
 ### Scan for nearby BLE devices
 
@@ -26,33 +86,40 @@ pip install -e ".[dev]"
 nus-client --scan
 ```
 
-Devices exposing NUS are marked with `*`.
+In the listing:
+
+- `*` — device advertises the NUS service
+- `>` — device name matches `--prefix` (when given)
+- `+` — device is connectable but has neither marker
+- blank — not connectable
+
+Some platforms do not expose advertised service UUIDs before connecting, so a
+NUS device may show up as `+` instead of `*`.
 
 ### Interactive terminal
 
 ```bash
-# Auto-connect to the first NUS peripheral found
-nus-client
-
-# Connect by name
 nus-client --name "My Device"
-
-# Connect by Bluetooth address
 nus-client --addr E8:C1:C7:11:22:33
-
-# Filter by name prefix
 nus-client --prefix "Sensor"
 ```
 
-Each keystroke is sent as a BLE write; the remote device's responses print to stdout. Press **Ctrl-]** to disconnect.
+The CLI requires one of `--name`, `--addr`, or `--prefix`; use `--scan` first if
+you do not know the device name or address. When several selectors are given,
+a result matching any of them is accepted; prefix matching is only applied when
+neither `--name` nor `--addr` is set.
+
+Each keystroke is sent as one or more BLE writes; the remote device's responses
+print to stdout. Press **Ctrl-]** to disconnect.
 
 ### PTY bridge
 
 ```bash
-nus-client --pty
+nus-client --pty --name "My Device"
 ```
 
-This creates a pseudo-terminal and prints its path (e.g. `/dev/ttys005`). Any tool that speaks serial can open that path:
+This creates a pseudo-terminal and prints its path (e.g. `/dev/ttys005`). Any
+tool that speaks serial can open that path:
 
 ```bash
 # In another terminal
@@ -64,11 +131,15 @@ import serial
 ser = serial.Serial("/dev/ttys005")
 ```
 
-The PTY path is also printed to **stdout** (status messages go to stderr), so scripts can capture it:
+The PTY path is printed to **stdout** (status messages go to stderr), so
+scripts can capture it:
 
 ```bash
-PTY=$(nus-client --pty 2>/dev/null)
+PTY=$(nus-client --pty --name "My Device" 2>/dev/null)
 ```
+
+PTY mode is POSIX-only. On Windows the CLI reports an error and exits instead of
+silently falling back.
 
 ## CLI reference
 
@@ -82,17 +153,29 @@ options:
   --prefix PREFIX    match peripherals whose name starts with PREFIX
   --scan             list visible peripherals and exit
   --pty              expose the connection as a PTY instead of interactive mode
-  --timeout TIMEOUT  scan timeout in seconds (default: 12)
+  --timeout TIMEOUT  scan timeout in seconds for connecting (default: 12)
 ```
 
 ## How it works
 
-nus-client uses [SimpleBLE](https://github.com/simpleble/simpleble) to communicate over Bluetooth Low Energy. The Nordic UART Service is a de-facto standard (UUID `6e400001-b5a3-f393-e0a9-e50e24dcca9e`) implemented by Nordic nRF SDKs, Zephyr, and many custom firmware stacks.
+nus-client uses [SimpleBLE](https://github.com/simpleble/simpleble) to
+communicate over Bluetooth Low Energy. The Nordic UART Service is a de-facto
+standard (UUID `6e400001-b5a3-f393-e0a9-e50e24dcca9e`) implemented by Nordic
+nRF SDKs, Zephyr, and many custom firmware stacks.
 
 - **RX characteristic** (`6e400002-...`): host writes data here (sent to the peripheral)
 - **TX characteristic** (`6e400003-...`): peripheral sends notifications here (received by the host)
 
-In **interactive mode**, the terminal is set to raw mode and keystrokes are forwarded over BLE. In **PTY mode**, a pseudo-terminal pair is created — the master side is bridged to BLE, and the slave path is exposed for external tools.
+The client uses write-without-response when the RX characteristic supports it
+and falls back to write-with-response otherwise. Payload chunking uses
+SimpleBLE's reported ATT payload capacity, capped at the 512-byte attribute
+limit, with a conservative 20-byte fallback when the backend reports no usable
+value.
+
+In **interactive mode**, the terminal is set to raw mode and keystrokes are
+forwarded over BLE. In **PTY mode**, a pseudo-terminal pair is created: the
+master side is bridged to BLE, and the slave path is exposed for external
+tools.
 
 ## Platform support
 
@@ -102,7 +185,21 @@ In **interactive mode**, the terminal is set to raw mode and keystrokes are forw
 | Linux    | Yes         | Yes |
 | Windows  | Yes         | No  |
 
-PTY mode is not available on Windows because it relies on POSIX pseudo-terminals (`openpty`). Interactive mode works on Windows using `msvcrt`.
+PTY mode is not available on Windows because it relies on POSIX pseudo-terminals
+(`openpty`). Interactive mode works on Windows using `msvcrt`.
+
+## Limitations
+
+- `read()` returns a byte stream; BLE notification boundaries are not preserved.
+- On some platforms (observed on Windows) scan results do not expose advertised
+  service UUIDs, so a NUS device may not be marked with `*`. The service is
+  still verified after connecting.
+- SimpleBLE's reported MTU/payload size is backend-dependent. The client caps
+  the write size at 512 bytes and falls back to 20 bytes when the reported value
+  is unusable.
+- A single `NUSConnection` serialises writes in the calling thread; concurrent
+  writes from multiple threads are not ordered by the library. Use separate
+  connections for independent peripherals.
 
 ## Development
 
@@ -118,6 +215,10 @@ mypy src/
 # Test
 pytest
 ```
+
+The test suite uses stateful fakes for SimpleBLE and does not require Bluetooth
+hardware. Real-device behaviour still has to be verified on each operating
+system and adapter you intend to support.
 
 ## License
 

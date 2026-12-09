@@ -9,6 +9,11 @@ from nus_client import __version__
 from nus_client.client import NUSConnection, get_adapter, list_peripherals, pick_peripheral
 
 
+def _pty_supported() -> bool:
+    """Whether the current platform can expose a PTY."""
+    return sys.platform != "win32"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="nus-client",
@@ -41,6 +46,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
+    if args.pty and not _pty_supported():
+        sys.stderr.write("error: --pty is not supported on Windows\n")
+        return 1
+
+    if not args.scan and not args.name and not args.addr and not args.prefix:
+        sys.stderr.write("error: specify --name, --addr, or --prefix to identify a peripheral\n")
+        sys.stderr.write("       use --scan to list visible devices first\n")
+        return 1
+
     try:
         adapter = get_adapter()
     except RuntimeError as e:
@@ -48,12 +62,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.scan:
-        return list_peripherals(adapter, prefix=args.prefix)
-
-    if not args.name and not args.addr and not args.prefix:
-        sys.stderr.write("error: specify --name, --addr, or --prefix to identify a peripheral\n")
-        sys.stderr.write("       use --scan to list visible devices first\n")
-        return 1
+        try:
+            return list_peripherals(adapter, prefix=args.prefix)
+        except KeyboardInterrupt:
+            return 130
+        except (OSError, RuntimeError) as e:
+            sys.stderr.write(f"error: scan failed: {e}\n")
+            return 1
 
     sys.stderr.write("scanning...\n")
     try:
@@ -66,6 +81,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     except TimeoutError as e:
         sys.stderr.write(f"error: {e}\n")
+        return 1
+    except ValueError as e:
+        sys.stderr.write(f"error: {e}\n")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, RuntimeError) as e:
+        sys.stderr.write(f"error: scan failed: {e}\n")
         return 1
 
     sys.stderr.write(f"connecting to {peripheral.identifier()!r} ({peripheral.address()})...\n")
@@ -86,6 +109,12 @@ def main(argv: list[str] | None = None) -> int:
             from nus_client.interactive import run_interactive
 
             run_interactive(conn)
+    except (ConnectionError, OSError, RuntimeError) as e:
+        sys.stderr.write(f"session ended: {e}\n")
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write("\ninterrupted\n")
+        return 130
     finally:
         sys.stderr.write("\ndisconnecting...\n")
         conn.close()
