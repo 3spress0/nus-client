@@ -1,4 +1,4 @@
-# nus-client
+# nus-client-plus
 
 BLE Nordic UART Service (NUS) client: a small synchronous Python API, an
 interactive terminal, and a POSIX PTY bridge.
@@ -13,11 +13,14 @@ Requires **Python 3.10 or newer**, a Bluetooth LE adapter, and the platform
 drivers supported by SimpleBLE.
 
 ```bash
-pip install nus-client
+pip install nus-client-plus
 ```
 
-The package currently published on PyPI is the upstream release. To use the
-code in this repository, install from source:
+This is an independently maintained distribution. It uses the `nus_client`
+Python import package while publishing under the distinct `nus-client-plus`
+name to avoid conflicting with the upstream `nus-client` project.
+
+To install the development version from source:
 
 ```bash
 git clone https://github.com/3spress0/nus-client.git
@@ -93,7 +96,7 @@ should not race with an active write.
 ### Scan for nearby BLE devices
 
 ```bash
-nus-client --scan
+nus-client-plus --scan
 ```
 
 In the listing:
@@ -154,7 +157,7 @@ silently falling back.
 ## CLI reference
 
 ```
-usage: nus-client [-h] [--version] [--name NAME] [--addr ADDR]
+usage: nus-client-plus [-h] [--version] [--name NAME] [--addr ADDR]
                   [--prefix PREFIX] [--scan] [--pty] [--timeout TIMEOUT]
 
 options:
@@ -168,7 +171,7 @@ options:
 
 ## How it works
 
-nus-client uses [SimpleBLE](https://github.com/simpleble/simpleble) to
+nus-client-plus uses [SimpleBLE](https://github.com/simpleble/simpleble) to
 communicate over Bluetooth Low Energy. The Nordic UART Service is a de-facto
 standard (UUID `6e400001-b5a3-f393-e0a9-e50e24dcca9e`) implemented by Nordic
 nRF SDKs, Zephyr, and many custom firmware stacks.
