@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import errno
 import signal
+import sys
+import types
 
 import pytest
 
@@ -34,14 +36,44 @@ def test_run_pty_rejects_non_posix(monkeypatch: pytest.MonkeyPatch) -> None:
         pty_bridge.run_pty(FakeConn())  # type: ignore[arg-type]
 
 
+def test_set_slave_raw_uses_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    fake_tty = types.ModuleType("tty")
+    fake_tty.setraw = lambda fd: calls.append(fd)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tty", fake_tty)
+    pty_bridge._set_slave_raw(7)
+    assert calls == [7]
+
+
+def test_write_all_handles_partial_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    written: list[bytes] = []
+
+    def fake_write(fd: int, data: memoryview) -> int:
+        count = min(2, len(data))
+        written.append(bytes(data[:count]))
+        return count
+
+    monkeypatch.setattr(pty_bridge.os, "write", fake_write)
+    pty_bridge._write_all(5, b"abcd")
+    assert written == [b"ab", b"cd"]
+
+
+def test_write_all_rejects_zero_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pty_bridge.os, "write", lambda fd, data: 0)
+    with pytest.raises(OSError, match="no progress"):
+        pty_bridge._write_all(5, b"data")
+
+
 def test_run_pty_forwards_both_directions_and_closes_fds(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     conn = FakeConn(tx=[b"from-ble"])
     closed: list[int] = []
     written: list[tuple[int, bytes]] = []
+    raw_calls: list[int] = []
 
     monkeypatch.setattr(pty_bridge, "_pty_platform_supported", lambda: True)
+    monkeypatch.setattr(pty_bridge, "_set_slave_raw", raw_calls.append)
     monkeypatch.setattr(pty_bridge.os, "openpty", lambda: (10, 11), raising=False)
     monkeypatch.setattr(pty_bridge.os, "ttyname", lambda fd: "/dev/fakepty", raising=False)
     monkeypatch.setattr(pty_bridge.os, "close", closed.append)
@@ -70,6 +102,7 @@ def test_run_pty_forwards_both_directions_and_closes_fds(
     assert written == [(10, b"from-ble")]
     assert conn.writes == [b"from-tool"]
     assert closed == [10, 11]
+    assert raw_calls == [11]
     assert "/dev/fakepty" in capsys.readouterr().out
     assert signal.getsignal(signal.SIGINT) == before_int
     assert signal.getsignal(signal.SIGTERM) == before_term
@@ -81,6 +114,7 @@ def test_run_pty_cleans_up_when_read_raises(
     conn = FakeConn()
     closed: list[int] = []
     monkeypatch.setattr(pty_bridge, "_pty_platform_supported", lambda: True)
+    monkeypatch.setattr(pty_bridge, "_set_slave_raw", lambda fd: None)
     monkeypatch.setattr(pty_bridge.os, "openpty", lambda: (12, 13), raising=False)
     monkeypatch.setattr(pty_bridge.os, "ttyname", lambda fd: "/dev/fakepty", raising=False)
     monkeypatch.setattr(pty_bridge.os, "close", closed.append)
@@ -117,6 +151,7 @@ def test_run_pty_stop_event_is_local_to_each_call(
         return ([], [], [])
 
     monkeypatch.setattr(pty_bridge, "_pty_platform_supported", lambda: True)
+    monkeypatch.setattr(pty_bridge, "_set_slave_raw", lambda fd: None)
     monkeypatch.setattr(pty_bridge.os, "openpty", lambda: (20, 21), raising=False)
     monkeypatch.setattr(pty_bridge.os, "ttyname", lambda fd: "/dev/fakepty", raising=False)
     monkeypatch.setattr(pty_bridge.os, "close", closed.append)

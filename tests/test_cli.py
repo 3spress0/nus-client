@@ -253,6 +253,21 @@ def test_cli_open_failure_is_reported(
     assert target.disconnect_calls == 1
 
 
+def test_cli_keyboard_interrupt_during_open_exits_130(
+    no_sleep: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target = FakePeripheral(identifier="AEGIS-Pico-001")
+    target.fail_connect = KeyboardInterrupt()
+    _patch_adapter(monkeypatch, FakeAdapter([target]))
+    calls = _patch_interactive(monkeypatch)
+    assert cli.main(["--name", target.identifier()]) == 130
+    assert "interrupted" in capsys.readouterr().err
+    assert calls == []
+    assert target.disconnect_calls == 1
+
+
 def test_cli_pty_is_rejected_on_unsupported_platform(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -53,6 +53,23 @@ def _restore_handlers(saved: list[tuple[int, object]]) -> None:
             signal.signal(signum, previous)  # type: ignore[arg-type]
 
 
+def _set_slave_raw(fd: int) -> None:
+    """Disable canonical mode, echo, and newline translation on the PTY slave."""
+    import tty  # type: ignore[import-not-found]
+
+    tty.setraw(fd)  # type: ignore[attr-defined]
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    """Write all of *data* to *fd*, handling partial terminal writes."""
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("PTY write made no progress")
+        view = view[written:]
+
+
 def run_pty(conn: NUSConnection) -> None:
     """Expose *conn* on a pseudo-terminal until disconnect or SIGINT/SIGTERM."""
     if not _pty_platform_supported():
@@ -65,6 +82,7 @@ def run_pty(conn: NUSConnection) -> None:
 
     try:
         master_fd, slave_fd = os.openpty()  # type: ignore[attr-defined]
+        _set_slave_raw(slave_fd)
         slave_path = os.ttyname(slave_fd)  # type: ignore[attr-defined]
 
         sys.stderr.write(f"PTY ready: {slave_path}\n")
@@ -76,7 +94,7 @@ def run_pty(conn: NUSConnection) -> None:
             tx_data = conn.drain_tx()
             if tx_data:
                 try:
-                    os.write(master_fd, tx_data)
+                    _write_all(master_fd, tx_data)
                 except OSError:
                     break
 

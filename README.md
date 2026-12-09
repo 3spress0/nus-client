@@ -9,17 +9,26 @@ that third-party serial tools can open like a local serial port.
 
 ## Installation
 
+Requires **Python 3.10 or newer**, a Bluetooth LE adapter, and the platform
+drivers supported by SimpleBLE.
+
 ```bash
 pip install nus-client
 ```
 
-### From source
+The package currently published on PyPI is the upstream release. To use the
+code in this repository, install from source:
 
 ```bash
 git clone https://github.com/3spress0/nus-client.git
 cd nus-client
 pip install -e ".[dev]"
 ```
+
+> **Dependency licence:** `nus-client` itself is MIT-licensed, but it depends on
+> SimplePyBLE, which is distributed under BUSL-1.1. SimplePyBLE is free for
+> non-commercial use; commercial use requires a separate SimpleBLE licence. See
+> [SimpleBLE licensing](https://docs.simpleble.org/licensing).
 
 ## Python API
 
@@ -46,12 +55,12 @@ left open.
 
 | Method | Behaviour |
 |--------|-----------|
-| `open()` | Connect, verify NUS, subscribe to TX, and select the write mode and payload size. Idempotent while connected; reconnects if the link was lost. |
+| `open()` | Connect, verify the NUS service and its RX/TX characteristics, subscribe to TX, and select the write mode and payload size. Idempotent while connected; reconnects if the link was lost. A failed open disconnects any partially established link. |
 | `write(data)` | Send `bytes`, `bytearray`, `memoryview`, or `str` (UTF-8). Data is split at the reported ATT payload size and sent in order. Raises `ConnectionError` when disconnected or if the link drops mid-write. |
 | `read(timeout=None)` | Return buffered RX bytes. With `timeout=None` it waits until data arrives or the link is lost; with a timeout it returns `b""` when the timeout expires. Notifications are coalesced into a byte stream. |
 | `drain_tx()` | Return buffered RX bytes without blocking. |
 | `is_connected()` | Return whether the underlying BLE link is up. |
-| `close()` | Unsubscribe, disconnect, and release resources. Safe to call repeatedly; data already received remains readable. |
+| `close()` | Unsubscribe, disconnect, and release resources. Safe to call repeatedly; data already received remains readable, including across a later `open()`. |
 
 The class is also a context manager: `with NUSConnection(peripheral) as conn:`
 opens on entry and closes on exit, including when an exception is raised.
@@ -74,9 +83,10 @@ finally:
 ```
 
 Separate `NUSConnection` objects are independent. They can be used from
-separate threads, but a single connection should not be used from multiple
-threads at once (its queue is thread-safe; ordering of concurrent writes is
-not defined).
+separate threads. Calls to `write()` on one connection are serialized so that
+each call's chunks stay contiguous, but the relative order of writes from
+different threads is unspecified. Other lifecycle calls (`open()`, `close()`)
+should not race with an active write.
 
 ## CLI quick start
 
@@ -175,7 +185,8 @@ value.
 In **interactive mode**, the terminal is set to raw mode and keystrokes are
 forwarded over BLE. In **PTY mode**, a pseudo-terminal pair is created: the
 master side is bridged to BLE, and the slave path is exposed for external
-tools.
+tools. The slave is put into raw mode immediately, so canonical buffering and
+echo cannot delay or loop data before the external tool configures the port.
 
 ## Platform support
 
@@ -197,9 +208,12 @@ PTY mode is not available on Windows because it relies on POSIX pseudo-terminals
 - SimpleBLE's reported MTU/payload size is backend-dependent. The client caps
   the write size at 512 bytes and falls back to 20 bytes when the reported value
   is unusable.
-- A single `NUSConnection` serialises writes in the calling thread; concurrent
-  writes from multiple threads are not ordered by the library. Use separate
+- Concurrent `write()` calls on one `NUSConnection` are serialized per call,
+  but the order in which threads acquire the lock is unspecified. Use separate
   connections for independent peripherals.
+- PTY mode requires a POSIX host. CI exercises its logic with mocked file
+  descriptors, not a real PTY and not a real BLE link. Real-device behaviour
+  depends on the operating system, adapter, and peripheral firmware.
 
 ## Development
 
@@ -214,11 +228,29 @@ mypy src/
 
 # Test
 pytest
+
+# Check formatting and build the distribution
+ruff format --check src/ tests/
+python -m build
 ```
 
 The test suite uses stateful fakes for SimpleBLE and does not require Bluetooth
 hardware. Real-device behaviour still has to be verified on each operating
 system and adapter you intend to support.
+
+### Real-device test
+
+`tests/test_real_hardware.py` is skipped unless `NUS_REAL_DEVICE` names an
+advertising NUS peripheral that echoes every RX write back on TX:
+
+```bash
+NUS_REAL_DEVICE="My Device" pytest tests/test_real_hardware.py -v
+```
+
+Then verify the CLI manually: `--scan`, an interactive session with Ctrl-],
+and (`--pty` on Linux/macOS) opening the printed path with `screen`, `minicom`,
+or `picocom`. Record the OS, adapter, Python, SimplePyBLE, and firmware
+versions with the result.
 
 ## License
 
