@@ -3,13 +3,14 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "nus-client"
+name = "nus-client-plus"
 dynamic = ["version"]
-description = "BLE Nordic UART Service (NUS) client — Python API, terminal, and POSIX PTY bridge"
+description = "A general-purpose BLE Nordic UART Service (NUS) client with Python API, terminal, and PTY bridge"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 authors = [{ name = "Will" }]
+maintainers = [{ name = "3spress0" }]
 keywords = ["ble", "bluetooth", "nordic", "uart", "nus", "serial", "pty"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -34,7 +35,7 @@ dependencies = ["simplepyble>=0.9"]
 dev = ["pytest>=7", "ruff>=0.4", "mypy>=1.10,<2", "build>=1.2"]
 
 [project.scripts]
-nus-client = "nus_client.cli:main"
+nus-client-plus = "nus_client.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/3spress0/nus-client"
