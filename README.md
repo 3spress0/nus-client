@@ -28,7 +28,7 @@ cd nus-client
 pip install -e ".[dev]"
 ```
 
-> **Dependency licence:** `nus-client` itself is MIT-licensed, but it depends on
+> **Dependency licence:** `nus-client-plus` itself is MIT-licensed, but it depends on
 > SimplePyBLE, which is distributed under BUSL-1.1. SimplePyBLE is free for
 > non-commercial use; commercial use requires a separate SimpleBLE licence. See
 > [SimpleBLE licensing](https://docs.simpleble.org/licensing).
@@ -112,9 +112,9 @@ NUS device may show up as `+` instead of `*`.
 ### Interactive terminal
 
 ```bash
-nus-client --name "My Device"
-nus-client --addr E8:C1:C7:11:22:33
-nus-client --prefix "Sensor"
+nus-client-plus --name "My Device"
+nus-client-plus --addr E8:C1:C7:11:22:33
+nus-client-plus --prefix "Sensor"
 ```
 
 The CLI requires one of `--name`, `--addr`, or `--prefix`; use `--scan` first if
@@ -128,7 +128,7 @@ print to stdout. Press **Ctrl-]** to disconnect.
 ### PTY bridge
 
 ```bash
-nus-client --pty --name "My Device"
+nus-client-plus --pty --name "My Device"
 ```
 
 This creates a pseudo-terminal and prints its path (e.g. `/dev/ttys005`). Any
@@ -148,7 +148,7 @@ The PTY path is printed to **stdout** (status messages go to stderr), so
 scripts can capture it:
 
 ```bash
-PTY=$(nus-client --pty --name "My Device" 2>/dev/null)
+PTY=$(nus-client-plus --pty --name "My Device" 2>/dev/null)
 ```
 
 PTY mode is POSIX-only. On Windows the CLI reports an error and exits instead of
