@@ -1,4 +1,4 @@
-# nus-client-plus
+# nus-client
 
 BLE Nordic UART Service (NUS) client: a small synchronous Python API, an
 interactive terminal, and a POSIX PTY bridge.
@@ -13,25 +13,22 @@ Requires **Python 3.10 or newer**, a Bluetooth LE adapter, and the platform
 drivers supported by SimpleBLE.
 
 ```bash
-pip install nus-client-plus
+pip install nus-client
 ```
-
-This is an independently maintained distribution. It uses the `nus_client`
-Python import package while publishing under the distinct `nus-client-plus`
-name to avoid conflicting with the upstream `nus-client` project.
 
 To install the development version from source:
 
 ```bash
-git clone https://github.com/3spress0/nus-client.git
+git clone https://github.com/will-tm/nus-client.git
 cd nus-client
 pip install -e ".[dev]"
 ```
 
-> **Dependency licence:** `nus-client-plus` itself is MIT-licensed, but it depends on
-> SimplePyBLE, which is distributed under BUSL-1.1. SimplePyBLE is free for
-> non-commercial use; commercial use requires a separate SimpleBLE licence. See
-> [SimpleBLE licensing](https://docs.simpleble.org/licensing).
+> **Dependency licence:** `nus-client` itself is MIT-licensed, but it depends on
+> SimplePyBLE, which is distributed under the Noncommercial Source License 1.0
+> (NCSL-1.0). It is free for personal and community projects, education, open
+> research, and evaluation; commercial or operational use requires a commercial
+> licence. See [SimpleBLE licensing](https://docs.simpleble.org/licensing).
 
 ## Python API
 
@@ -96,7 +93,7 @@ should not race with an active write.
 ### Scan for nearby BLE devices
 
 ```bash
-nus-client-plus --scan
+nus-client --scan
 ```
 
 In the listing:
@@ -112,9 +109,9 @@ NUS device may show up as `+` instead of `*`.
 ### Interactive terminal
 
 ```bash
-nus-client-plus --name "My Device"
-nus-client-plus --addr E8:C1:C7:11:22:33
-nus-client-plus --prefix "Sensor"
+nus-client --name "My Device"
+nus-client --addr E8:C1:C7:11:22:33
+nus-client --prefix "Sensor"
 ```
 
 The CLI requires one of `--name`, `--addr`, or `--prefix`; use `--scan` first if
@@ -128,7 +125,7 @@ print to stdout. Press **Ctrl-]** to disconnect.
 ### PTY bridge
 
 ```bash
-nus-client-plus --pty --name "My Device"
+nus-client --pty --name "My Device"
 ```
 
 This creates a pseudo-terminal and prints its path (e.g. `/dev/ttys005`). Any
@@ -148,7 +145,7 @@ The PTY path is printed to **stdout** (status messages go to stderr), so
 scripts can capture it:
 
 ```bash
-PTY=$(nus-client-plus --pty --name "My Device" 2>/dev/null)
+PTY=$(nus-client --pty --name "My Device" 2>/dev/null)
 ```
 
 PTY mode is POSIX-only. On Windows the CLI reports an error and exits instead of
@@ -157,7 +154,7 @@ silently falling back.
 ## CLI reference
 
 ```
-usage: nus-client-plus [-h] [--version] [--name NAME] [--addr ADDR]
+usage: nus-client [-h] [--version] [--name NAME] [--addr ADDR]
                   [--prefix PREFIX] [--scan] [--pty] [--timeout TIMEOUT]
 
 options:
@@ -171,7 +168,7 @@ options:
 
 ## How it works
 
-nus-client-plus uses [SimpleBLE](https://github.com/simpleble/simpleble) to
+nus-client uses [SimpleBLE](https://github.com/simpleble/simpleble) to
 communicate over Bluetooth Low Energy. The Nordic UART Service is a de-facto
 standard (UUID `6e400001-b5a3-f393-e0a9-e50e24dcca9e`) implemented by Nordic
 nRF SDKs, Zephyr, and many custom firmware stacks.
